@@ -368,6 +368,13 @@
                                                          "BG_Stardust_VillaHall.png",
                                                          "Vessel.png"
                                                      ],
+                                        "Struggle":  [
+                                                         "BG_Desert.png",
+                                                         "BG_Jungle.png",
+                                                         "BG_Plain.png",
+                                                         "BG_Snowfield.png",
+                                                         "BG_Volcano.png"
+                                                     ],
                                         "Versailles":  [
                                                            "BG_CountryRoad_AuG.png",
                                                            "BG_Faberge_Egg_AuG.png",

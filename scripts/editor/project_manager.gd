@@ -1513,20 +1513,11 @@ func _validate_scripts_for_packaging(project_root: String, episode_title: String
 		var prefix := "剧情节「%s」第%d个脚本块：" % [episode_title, i + 1]
 
 		match block_type:
-			BlockType.TEXT_ONLY:
+			BlockType.TEXT_ONLY, BlockType.DIALOG:
 				var text: String = str(params.get("text", ""))
-				if text.is_empty():
-					errors.append(prefix + "文本内容不能为空。")
-					continue
-
-			BlockType.DIALOG:
-				var text: String = str(params.get("text", ""))
-				var speaker: String = str(params.get("speaker", ""))
+				var speaker: String = str(params.get("speaker", "")).strip_edges().replace("\n", " ").replace("\r", " ")
 				if text.is_empty():
 					errors.append(prefix + "对话内容不能为空。")
-					continue
-				if speaker.is_empty():
-					errors.append(prefix + "说话人不能为空。")
 					continue
 				if speaker.length() > 10:
 					errors.append(prefix + "说话人名称不能超过10个字符。")
@@ -2286,6 +2277,7 @@ func _generate_story_gdscript(scripts: Array) -> String:
 	code += "\t_start_story()\n\n"
 	code += "func _start_story():\n"
 	var wrote_any: bool = false
+	var music_playing: bool = false
 
 	for i in range(scripts.size()):
 		var entry_any: Variant = scripts[i]
@@ -2297,14 +2289,13 @@ func _generate_story_gdscript(scripts: Array) -> String:
 		var params: Dictionary = params_any as Dictionary
 
 		match block_type:
-			BlockType.TEXT_ONLY:
+			BlockType.TEXT_ONLY, BlockType.DIALOG:
+				var speaker: String = str(params.get("speaker", "")).strip_edges().replace("\n", " ").replace("\r", " ")
 				var text: String = str(params.get("text", ""))
-				code += "\tawait novel_interface.show_text_only(\"%s\")\n" % text.c_escape()
-				wrote_any = true
-			BlockType.DIALOG:
-				var speaker: String = str(params.get("speaker", ""))
-				var text: String = str(params.get("text", ""))
-				code += "\tawait novel_interface.show_dialog(\"%s\", \"%s\")\n" % [text.c_escape(), speaker.c_escape()]
+				if speaker.is_empty():
+					code += "\tawait novel_interface.show_text_only(\"%s\")\n" % text.c_escape()
+				else:
+					code += "\tawait novel_interface.show_dialog(\"%s\", \"%s\")\n" % [text.c_escape(), speaker.c_escape()]
 				wrote_any = true
 			BlockType.SHOW_CHARACTER_1:
 				var char_name: String = str(params.get("character_name", ""))
@@ -2376,14 +2367,17 @@ func _generate_story_gdscript(scripts: Array) -> String:
 				var music_path: String = str(params.get("music_path", ""))
 				code += "\tnovel_interface.play_music(\"%s\")\n" % music_path.c_escape()
 				wrote_any = true
+				music_playing = true
 			BlockType.CHANGE_MUSIC:
 				var music_path: String = str(params.get("music_path", ""))
 				code += "\tawait novel_interface.change_music(\"%s\")\n" % music_path.c_escape()
 				wrote_any = true
+				music_playing = true
 			BlockType.STOP_MUSIC:
 				code += "\tnovel_interface.stop_music()\n"
 				code += "\tawait get_tree().process_frame\n"
 				wrote_any = true
+				music_playing = false
 			BlockType.EXPRESSION, BlockType.CHANGE_EXPRESSION_1:
 				var expression: String = str(params.get("expression", "")).strip_edges()
 				if not expression.is_empty():
@@ -2429,6 +2423,10 @@ func _generate_story_gdscript(scripts: Array) -> String:
 			_:
 				code += "\tawait get_tree().process_frame\n"
 				wrote_any = true
+
+	if music_playing:
+		code += "\tnovel_interface.stop_music()\n"
+		code += "\tawait get_tree().process_frame\n"
 
 	if not wrote_any:
 		code += "\tpass\n"

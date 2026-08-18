@@ -62,7 +62,8 @@ enum BlockType {
 
 # 脚本块分类
 const BLOCK_CATEGORIES = {
-	"对话": [BlockType.TEXT_ONLY, BlockType.DIALOG],
+	# TEXT_ONLY 保留为旧工程兼容值；新的用户入口统一创建 DIALOG。
+	"对话": [BlockType.DIALOG],
 	"角色": [BlockType.SHOW_CHARACTER_1, BlockType.HIDE_CHARACTER_1,
 			 BlockType.SHOW_CHARACTER_2, BlockType.HIDE_CHARACTER_2,
 			 BlockType.SHOW_CHARACTER_3, BlockType.HIDE_CHARACTER_3,
@@ -134,25 +135,15 @@ class ScriptBlock:
 					has_error = true
 					error_message = "时长必须是>=0的有效数字"
 					return false
-			BlockType.TEXT_ONLY:
-				var text = params.get("text", "")
-				if text.is_empty():
-					has_error = true
-					error_message = "文本内容不能为空"
-					return false
-
-			BlockType.DIALOG:
-				var text = params.get("text", "")
-				var speaker = params.get("speaker", "")
+			BlockType.TEXT_ONLY, BlockType.DIALOG:
+				var text := str(params.get("text", ""))
+				var speaker := str(params.get("speaker", "")).strip_edges().replace("\n", " ").replace("\r", " ")
 				if text.is_empty():
 					has_error = true
 					error_message = "对话内容不能为空"
 					return false
-				if speaker.is_empty():
-					has_error = true
-					error_message = "说话人不能为空"
-					return false
-				if str(speaker).length() > SPEAKER_MAX_LENGTH:
+				# 说话人为空时按纯文本呈现；旧 TEXT_ONLY 与新 DIALOG 共用同一语义。
+				if speaker.length() > SPEAKER_MAX_LENGTH:
 					has_error = true
 					error_message = "说话人名称不能超过%d个字符" % SPEAKER_MAX_LENGTH
 					return false
@@ -197,15 +188,13 @@ class ScriptBlock:
 	func get_summary() -> String:
 		"""获取脚本块的简要描述"""
 		match block_type:
-			BlockType.TEXT_ONLY:
-				var text = params.get("text", "")
-				return "旁白: " + text.substr(0, 20) + ("..." if text.length() > 20 else "")
-			BlockType.DIALOG:
-				var speaker = str(params.get("speaker", "未设置")).strip_edges().replace("\n", " ").replace("\r", " ")
+			BlockType.TEXT_ONLY, BlockType.DIALOG:
+				var speaker = str(params.get("speaker", "")).strip_edges().replace("\n", " ").replace("\r", " ")
 				if speaker.length() > SPEAKER_MAX_LENGTH:
 					speaker = speaker.substr(0, SPEAKER_MAX_LENGTH) + "…"
-				var text = params.get("text", "")
-				return speaker + ": " + text.substr(0, 15) + ("..." if text.length() > 15 else "")
+				var text := str(params.get("text", ""))
+				var preview := text.substr(0, 20) + ("..." if text.length() > 20 else "")
+				return preview if speaker.is_empty() else speaker + ": " + preview
 			BlockType.SHOW_CHARACTER_1, BlockType.SHOW_CHARACTER_2, BlockType.SHOW_CHARACTER_3:
 				var char_name = params.get("character_name", "未设置")
 				return "显示角色: " + char_name
@@ -2624,7 +2613,6 @@ func _create_block_palette():
 
 	var block_templates = {
 		"对话": [[
-			{"type": BlockType.TEXT_ONLY, "name": "纯文本", "color": Color(0.4, 0.7, 1.0)},
 			{"type": BlockType.DIALOG, "name": "对话", "color": Color(0.3, 0.6, 1.0)},
 		]],
 		"角色": [
@@ -2841,9 +2829,7 @@ func _show_inspector_for_block(block: ScriptBlock):
 
 	# 根据类型添加参数控件
 	match block.block_type:
-		BlockType.TEXT_ONLY:
-			_add_text_only_block_inspector(block)
-		BlockType.DIALOG:
+		BlockType.TEXT_ONLY, BlockType.DIALOG:
 			_add_dialog_block_inspector(block)
 		BlockType.SHOW_CHARACTER_1, BlockType.SHOW_CHARACTER_2, BlockType.SHOW_CHARACTER_3:
 			_add_show_character_inspector(block)
@@ -2914,7 +2900,7 @@ func _add_dialog_block_inspector(block: ScriptBlock):
 	inspector_content.add_child(speaker_label)
 
 	var speaker_input = LineEdit.new()
-	speaker_input.placeholder_text = "角色名称"
+	speaker_input.placeholder_text = "留空则使用纯文本样式"
 	speaker_input.text = block.params.get("speaker", "")
 	speaker_input.max_length = ScriptBlock.SPEAKER_MAX_LENGTH
 	speaker_input.text_changed.connect(func(text):
@@ -3372,7 +3358,7 @@ func _get_palette_button_width(label: String) -> float:
 func _get_block_type_name(type: BlockType) -> String:
 	"""获取脚本块类型名称"""
 	match type:
-		BlockType.TEXT_ONLY: return "纯文本"
+		BlockType.TEXT_ONLY: return "对话"
 		BlockType.DIALOG: return "对话"
 		BlockType.SHOW_CHARACTER_1: return "显示角色1"
 		BlockType.HIDE_CHARACTER_1: return "隐藏角色1"
@@ -3405,8 +3391,7 @@ func _get_block_type_name(type: BlockType) -> String:
 func _get_block_color(type: BlockType) -> Color:
 	"""获取脚本块颜色"""
 	match type:
-		BlockType.TEXT_ONLY: return Color(0.4, 0.7, 1.0)
-		BlockType.DIALOG: return Color(0.3, 0.6, 1.0)
+		BlockType.TEXT_ONLY, BlockType.DIALOG: return Color(0.3, 0.6, 1.0)
 		BlockType.SHOW_CHARACTER_1: return Color(1.0, 0.6, 0.3)
 		BlockType.HIDE_CHARACTER_1: return Color(0.8, 0.4, 0.2)
 		BlockType.MOVE_CHARACTER_1_LEFT: return Color(0.95, 0.55, 0.25)
@@ -3697,7 +3682,7 @@ func _add_script_block_from_data(data: Dictionary):
 	var block = ScriptBlock.new(block_type)
 	var params: Dictionary = data.get("params", {})
 	block.params = params if typeof(params) == TYPE_DICTIONARY else {}
-	if block.block_type == BlockType.DIALOG:
+	if block.block_type == BlockType.DIALOG or block.params.has("speaker"):
 		block.params["speaker"] = _sanitize_dialog_speaker(str(block.params.get("speaker", "")))
 	script_blocks.append(block)
 	_create_simplified_block_ui(block)
@@ -3735,18 +3720,18 @@ func _generate_gdscript() -> String:
 	code += "\tnovel_interface.scene_completed.connect(_on_scene_completed)\n"
 	code += "\t_start_story()\n\n"
 	code += "func _start_story():\n"
+	var music_playing := false
 
 	for i in range(script_blocks.size()):
 		var block = script_blocks[i]
 		match block.block_type:
-			BlockType.TEXT_ONLY:
-				var text = block.params.get("text", "")
-				code += "\tawait novel_interface.show_text_only(\"%s\")\n" % text.c_escape()
-
-			BlockType.DIALOG:
+			BlockType.TEXT_ONLY, BlockType.DIALOG:
 				var speaker = _sanitize_dialog_speaker(str(block.params.get("speaker", "")))
-				var text = block.params.get("text", "")
-				code += "\tawait novel_interface.show_dialog(\"%s\", \"%s\")\n" % [text.c_escape(), speaker]
+				var text = str(block.params.get("text", ""))
+				if speaker.is_empty():
+					code += "\tawait novel_interface.show_text_only(\"%s\")\n" % text.c_escape()
+				else:
+					code += "\tawait novel_interface.show_dialog(\"%s\", \"%s\")\n" % [text.c_escape(), speaker.c_escape()]
 
 			BlockType.SHOW_CHARACTER_1:
 				var char_name = block.params.get("character_name", "")
@@ -3809,17 +3794,18 @@ func _generate_gdscript() -> String:
 				code += "\tawait novel_interface.hide_all_characters()\n"
 
 			BlockType.BACKGROUND:
-				var bg_path = block.params.get("background_path", "")
-				code += "\tawait novel_interface.change_background(\"%s\")\n" % bg_path
+				var bg_path = str(block.params.get("background_path", ""))
+				code += "\tawait novel_interface.change_background(\"%s\")\n" % bg_path.c_escape()
 
 			BlockType.MUSIC:
-				var music_path = block.params.get("music_path", "")
-				code += "\tnovel_interface.play_music(\"%s\")\n" % music_path
+				var music_path = str(block.params.get("music_path", ""))
+				code += "\tnovel_interface.play_music(\"%s\")\n" % music_path.c_escape()
+				music_playing = true
 
 			BlockType.SHOW_BACKGROUND:
-				var bg_path = block.params.get("background_path", "")
+				var bg_path = str(block.params.get("background_path", ""))
 				var fade_time = block.params.get("fade_time", 0.0)
-				code += "\tawait novel_interface.show_background(\"%s\", %.2f)\n" % [bg_path, float(fade_time)]
+				code += "\tawait novel_interface.show_background(\"%s\", %.2f)\n" % [bg_path.c_escape(), float(fade_time)]
 
 			BlockType.HIDE_BACKGROUND:
 				code += "\tawait novel_interface.hide_background()\n"
@@ -3828,12 +3814,14 @@ func _generate_gdscript() -> String:
 				code += "\tawait novel_interface.hide_background_with_fade()\n"
 
 			BlockType.CHANGE_MUSIC:
-				var music_path = block.params.get("music_path", "")
-				code += "\tawait novel_interface.change_music(\"%s\")\n" % music_path
+				var music_path = str(block.params.get("music_path", ""))
+				code += "\tawait novel_interface.change_music(\"%s\")\n" % music_path.c_escape()
+				music_playing = true
 
 			BlockType.STOP_MUSIC:
 				code += "\tnovel_interface.stop_music()\n"
 				code += "\tawait get_tree().process_frame\n"
+				music_playing = false
 
 			BlockType.EXPRESSION, BlockType.CHANGE_EXPRESSION_1:
 				var expression = str(block.params.get("expression", ""))
@@ -3876,6 +3864,10 @@ func _generate_gdscript() -> String:
 
 			BlockType.CHARACTER_DARK_3:
 				code += "\tawait novel_interface.character_3rd_dark()\n"
+
+	if music_playing:
+		code += "\tnovel_interface.stop_music()\n"
+		code += "\tawait get_tree().process_frame\n"
 
 	code += "\nfunc _on_scene_completed():\n"
 	code += "\tprint(\"Story completed\")\n"
@@ -3925,9 +3917,34 @@ func _on_run_button_pressed():
 func _start_preview():
 	"""开始预览脚本"""
 	is_previewing = true
+	var expected_interface := novel_interface
+	if not await _wait_for_preview_interface_ready(expected_interface):
+		if is_previewing:
+			is_previewing = false
+			run_button.text = "▶ 运行"
+		return
+	if not is_previewing or novel_interface != expected_interface:
+		return
+	await _run_preview_script()
 
-	# 启动预览协程
-	_run_preview_script()
+
+func _wait_for_preview_interface_ready(expected_interface: Node) -> bool:
+	"""等待 NovelInterface 完成初始化与入场遮罩，避免运行内容被初始化流程再次隐藏。"""
+	if expected_interface == null or not is_instance_valid(expected_interface):
+		return false
+	var deadline_msec := Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < deadline_msec:
+		if not is_previewing or not is_instance_valid(expected_interface):
+			return false
+		var initialized := bool(expected_interface.get("_interface_initialized"))
+		var entrance_overlay := expected_interface.get_node_or_null("EntranceOverlay") as CanvasItem
+		if initialized and (entrance_overlay == null or not entrance_overlay.visible):
+			# 让 NovelInterface 的 _ready() 在遮罩隐藏后完成按钮与输入信号连接。
+			await get_tree().process_frame
+			return is_previewing and is_instance_valid(expected_interface) and novel_interface == expected_interface
+		await get_tree().process_frame
+	push_error("预览界面初始化超时，已取消本次运行")
+	return false
 
 func _stop_preview():
 	"""停止预览"""
@@ -3968,6 +3985,7 @@ func _reset_preview_viewport():
 
 func _run_preview_script():
 	"""执行预览脚本"""
+	var music_playing := false
 	for i in range(script_blocks.size()):
 		if not is_previewing:
 			break
@@ -3978,14 +3996,13 @@ func _run_preview_script():
 		_highlight_running_block(block)
 
 		match block.block_type:
-			BlockType.TEXT_ONLY:
-				var text = block.params.get("text", "")
-				await novel_interface.show_text_only(text)
-
-			BlockType.DIALOG:
+			BlockType.TEXT_ONLY, BlockType.DIALOG:
 				var speaker = _sanitize_dialog_speaker(str(block.params.get("speaker", "")))
-				var text = block.params.get("text", "")
-				await novel_interface.show_dialog(text, speaker)
+				var text = str(block.params.get("text", ""))
+				if speaker.is_empty():
+					await novel_interface.show_text_only(text)
+				else:
+					await novel_interface.show_dialog(text, speaker)
 
 			BlockType.SHOW_CHARACTER_1:
 				var char_name = block.params.get("character_name", "")
@@ -4068,15 +4085,18 @@ func _run_preview_script():
 				var music_path = block.params.get("music_path", "")
 				if not music_path.is_empty():
 					novel_interface.play_music(music_path)
+					music_playing = true
 
 			BlockType.CHANGE_MUSIC:
 				var music_path = block.params.get("music_path", "")
 				if not music_path.is_empty():
 					await novel_interface.change_music(music_path)
+					music_playing = true
 
 			BlockType.STOP_MUSIC:
 				novel_interface.stop_music()
 				await get_tree().process_frame
+				music_playing = false
 
 			BlockType.EXPRESSION, BlockType.CHANGE_EXPRESSION_1:
 				var expression = block.params.get("expression", "")
@@ -4119,6 +4139,10 @@ func _run_preview_script():
 
 			BlockType.CHARACTER_DARK_3:
 				await novel_interface.character_3rd_dark()
+
+	if music_playing and is_previewing:
+		novel_interface.stop_music()
+		await get_tree().process_frame
 
 	# 预览结束
 	_stop_preview()
