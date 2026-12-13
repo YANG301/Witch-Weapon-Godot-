@@ -1205,12 +1205,18 @@ func _handle_combined(data: StoryData) -> void:
 
 # ==================== 底层实现函数 ====================
 
+func _normalize_dialog_text(content: String) -> String:
+	return content.replace("\r\n", "\n").replace("\\n", "\n")
+
 func _hide_all_elements():
 	"""隐藏所有界面元素"""
 	waiting_for_input = false
 
 	if show_text_label:
-		show_text_label.text = ""
+		if show_text_label.has_method("clear_all"):
+			show_text_label.clear_all()
+		else:
+			show_text_label.text = ""
 
 	if dialog_bg:
 		dialog_bg.visible = false
@@ -1219,8 +1225,9 @@ func _hide_all_elements():
 
 func _show_text_content(content: String):
 	"""显示文本内容"""
+	var normalized_content := _normalize_dialog_text(content)
 	# 添加到历史记录
-	add_dialog_record(content, "")
+	add_dialog_record(normalized_content, "")
 
 	# 隐藏名字框，只显示文本
 	if name_box:
@@ -1232,9 +1239,9 @@ func _show_text_content(content: String):
 	if show_text_label:
 		show_text_label.visible = true
 		if show_text_label.has_method("start_typewriter"):
-			show_text_label.start_typewriter(content)
+			show_text_label.start_typewriter(normalized_content)
 		else:
-			show_text_label.text = content
+			show_text_label.text = normalized_content
 	if log_button:
 		log_button.visible = true
 	if next_button:
@@ -1244,8 +1251,9 @@ func _show_text_content(content: String):
 
 func _show_dialog_content(content: String, speaker: String):
 	"""显示对话内容"""
+	var normalized_content := _normalize_dialog_text(content)
 	# 添加到历史记录
-	add_dialog_record(content, speaker)
+	add_dialog_record(normalized_content, speaker)
 
 	# 显示必要的UI元素
 	if dialog_bg:
@@ -1269,9 +1277,9 @@ func _show_dialog_content(content: String, speaker: String):
 
 	if show_text_label:
 		if show_text_label.has_method("start_typewriter"):
-			show_text_label.start_typewriter(content)
+			show_text_label.start_typewriter(normalized_content)
 		else:
-			show_text_label.text = content
+			show_text_label.text = normalized_content
 
 func _change_background_internal(bg_path: String, _transition: String):
 	"""内部背景切换实现"""
@@ -1579,8 +1587,10 @@ func _on_continue_pressed():
 		show_text_label.skip_typewriter()
 		return
 
-	# 如果正在等待用户输入，继续剧情
+	# 如果正在等待用户输入，先检查是否还有后续分页
 	if waiting_for_input:
+		if show_text_label and show_text_label.has_method("advance_page") and show_text_label.advance_page():
+			return
 		text_continue_pressed.emit()
 
 func _on_typing_finished():
@@ -1759,6 +1769,8 @@ func _on_auto_play_timeout():
 	"""自动播放计时器超时回调"""
 	if is_auto_play and waiting_for_input:
 		print("自动播放触发，继续对话")
+		if show_text_label and show_text_label.has_method("advance_page") and show_text_label.advance_page():
+			return
 		text_continue_pressed.emit()
 
 func _on_skip_button_pressed():
