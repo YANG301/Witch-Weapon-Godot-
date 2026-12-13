@@ -10,7 +10,8 @@ enum StoryState {
 	EXPRESSION_CHANGE,# 表情切换
 	BACKGROUND_CHANGE,# 背景切换
 	MUSIC_CHANGE,     # 音乐切换
-	COMBINED          # 组合操作
+	COMBINED,         # 组合操作
+	CHOICE            # 选择分支
 }
 
 # 通用数据结构
@@ -24,6 +25,8 @@ class StoryData:
 	var music_path: String = ""
 	var transition_type: String = ""
 	var wait_for_input: bool = true
+	var choices: Array = []
+	var selected_choice: int = -1
 
 	func _init(state: StoryState = StoryState.TEXT_ONLY):
 		story_state = state
@@ -58,6 +61,7 @@ signal briefing_performance_completed  # 简报演出模式完成信号
 signal video_performance_completed  # 视频演出模式完成信号
 signal name_input_completed(player_name: String)  # 姓名输入完成信号
 signal interface_initialized
+signal choice_selected(index: int)  # 选择分支：玩家选中某选项
 
 # 状态变量
 var waiting_for_input: bool = false
@@ -148,6 +152,13 @@ var current_player_name: String = ""  # 当前输入的玩家姓名
 var _interface_initialized: bool = false
 var _log_dragging := false
 var _drag_position := Vector2(0, 0)
+
+# 选择分支相关
+var is_choice_mode: bool = false
+var choice_container: Control = null
+var choice_buttons: Array[Button] = []
+var choice_tween: Tween = null
+var _choice_font: Font = null
 
 func wait_until_initialized() -> void:
 	if _interface_initialized:
@@ -266,6 +277,21 @@ func _input(event: InputEvent):
 				is_mouse_pressed = false
 		return  # 在视频模式下，不处理其他输入
 
+	# 选择分支模式下，阻止普通点击推进并支持方向键聚焦选项，仍允许滚轮查看历史记录
+	if is_choice_mode:
+		if not log_interface or not log_interface.visible:
+			if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_WHEEL_UP:
+				if log_interface and not log_interface.visible:
+					print("显示Log界面")
+					toggle_log_interface()
+				return
+			if (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")) and choice_buttons.size() > 0:
+				var focused := get_viewport().gui_get_focus_owner()
+				if not (focused is Button and choice_buttons.has(focused)):
+					choice_buttons[0].grab_focus()
+					get_viewport().set_input_as_handled()
+		return
+
 	if event.is_action_pressed("dialog_next") and event.pressed and not log_interface.visible:
 		# 如果处于中心文字演出模式，处理点击事件
 		if is_center_performance_mode:
@@ -337,12 +363,26 @@ func execute_scene(data: StoryData) -> void:
 			_handle_music_change(data)
 		StoryState.COMBINED:
 			_handle_combined(data)
+		StoryState.CHOICE:
+			data.selected_choice = await show_choice(data.choices)
 		_:
 			print("警告: 未处理的场景状态")
 
 	scene_completed.emit()
 
 ## 便捷接口函数
+func show_choice(options: Array) -> int:
+	"""显示选项，返回玩家选择的索引（0-based）；选项为空时返回 -1"""
+	if options.is_empty():
+		push_warning("show_choice 收到空选项列表")
+		return -1
+
+	_cancel_auto_play()
+	await _show_choice_ui(options)
+	var index: int = await choice_selected
+	await _hide_choice_ui()
+	return index
+
 func show_text_only(text: String) -> void:
 	"""显示纯文本"""
 	var data = StoryData.new(StoryState.TEXT_ONLY)
@@ -1205,12 +1245,28 @@ func _handle_combined(data: StoryData) -> void:
 
 # ==================== 底层实现函数 ====================
 
+func _normalize_dialog_text(content: String) -> String:
+	return content.replace("\r\n", "\n").replace("\\n", "\n")
+
 func _hide_all_elements():
 	"""隐藏所有界面元素"""
 	waiting_for_input = false
+	is_choice_mode = false
+
+	if choice_tween:
+		choice_tween.kill()
+		choice_tween = null
+
+	if choice_container and is_instance_valid(choice_container):
+		choice_container.queue_free()
+	choice_container = null
+	choice_buttons.clear()
 
 	if show_text_label:
-		show_text_label.text = ""
+		if show_text_label.has_method("clear_all"):
+			show_text_label.clear_all()
+		else:
+			show_text_label.text = ""
 
 	if dialog_bg:
 		dialog_bg.visible = false
@@ -1219,8 +1275,9 @@ func _hide_all_elements():
 
 func _show_text_content(content: String):
 	"""显示文本内容"""
+	var normalized_content := _normalize_dialog_text(content)
 	# 添加到历史记录
-	add_dialog_record(content, "")
+	add_dialog_record(normalized_content, "")
 
 	# 隐藏名字框，只显示文本
 	if name_box:
@@ -1232,9 +1289,9 @@ func _show_text_content(content: String):
 	if show_text_label:
 		show_text_label.visible = true
 		if show_text_label.has_method("start_typewriter"):
-			show_text_label.start_typewriter(content)
+			show_text_label.start_typewriter(normalized_content)
 		else:
-			show_text_label.text = content
+			show_text_label.text = normalized_content
 	if log_button:
 		log_button.visible = true
 	if next_button:
@@ -1244,8 +1301,9 @@ func _show_text_content(content: String):
 
 func _show_dialog_content(content: String, speaker: String):
 	"""显示对话内容"""
+	var normalized_content := _normalize_dialog_text(content)
 	# 添加到历史记录
-	add_dialog_record(content, speaker)
+	add_dialog_record(normalized_content, speaker)
 
 	# 显示必要的UI元素
 	if dialog_bg:
@@ -1269,9 +1327,9 @@ func _show_dialog_content(content: String, speaker: String):
 
 	if show_text_label:
 		if show_text_label.has_method("start_typewriter"):
-			show_text_label.start_typewriter(content)
+			show_text_label.start_typewriter(normalized_content)
 		else:
-			show_text_label.text = content
+			show_text_label.text = normalized_content
 
 func _change_background_internal(bg_path: String, _transition: String):
 	"""内部背景切换实现"""
@@ -1571,6 +1629,10 @@ func show_text(content: String, speaker: String = ""):
 # ==================== 事件处理 ====================
 
 func _on_continue_pressed():
+	# 选择分支模式下不处理普通推进
+	if is_choice_mode:
+		return
+
 	# 取消自动播放
 	_cancel_auto_play()
 
@@ -1579,8 +1641,10 @@ func _on_continue_pressed():
 		show_text_label.skip_typewriter()
 		return
 
-	# 如果正在等待用户输入，继续剧情
+	# 如果正在等待用户输入，先检查是否还有后续分页
 	if waiting_for_input:
+		if show_text_label and show_text_label.has_method("advance_page") and show_text_label.advance_page():
+			return
 		text_continue_pressed.emit()
 
 func _on_typing_finished():
@@ -1757,8 +1821,12 @@ func _stop_auto_play_timer():
 
 func _on_auto_play_timeout():
 	"""自动播放计时器超时回调"""
+	if is_choice_mode:
+		return
 	if is_auto_play and waiting_for_input:
 		print("自动播放触发，继续对话")
+		if show_text_label and show_text_label.has_method("advance_page") and show_text_label.advance_page():
+			return
 		text_continue_pressed.emit()
 
 func _on_skip_button_pressed():
@@ -3472,3 +3540,167 @@ func _shake_error_label() -> void:
 	name_shake_tween.tween_property(name_error_label, "position:x", original_pos.x, 0.05)
 
 	print("错误提示晃动")
+
+#region 选择分支系统
+func _create_choice_button_style(bg_color: Color, border_color: Color, left_accent_color: Color, left_width: int = 3, shadow_size: int = 8) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg_color
+	style.border_color = border_color
+	style.border_width_top = 1
+	style.border_width_right = 1
+	style.border_width_bottom = 1
+	style.border_width_left = left_width
+	style.corner_radius_top_left = 2
+	style.corner_radius_top_right = 2
+	style.corner_radius_bottom_right = 2
+	style.corner_radius_bottom_left = 2
+	style.content_margin_left = 28.0
+	style.content_margin_right = 28.0
+	style.content_margin_top = 13.0
+	style.content_margin_bottom = 13.0
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.42)
+	style.shadow_size = shadow_size
+	style.shadow_offset = Vector2(0, 2)
+	if left_accent_color != border_color:
+		# 使用高对比度边框与左侧强调边，保持与对话框一致的冷灰科技感
+		style.border_color = left_accent_color
+	return style
+
+func _apply_choice_button_theme(btn: Button) -> void:
+	if not _choice_font:
+		_choice_font = load("res://assets/gui/font/HYQiHei-50S.otf")
+
+	if _choice_font:
+		btn.add_theme_font_override("font", _choice_font)
+	btn.add_theme_font_size_override("font_size", 24)
+	btn.add_theme_color_override("font_color", Color(0.93, 0.95, 0.98, 1.0))
+	btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0, 1.0))
+	btn.add_theme_color_override("font_focus_color", Color(1.0, 1.0, 1.0, 1.0))
+	btn.add_theme_color_override("font_pressed_color", Color(1.0, 1.0, 1.0, 1.0))
+	btn.add_theme_color_override("font_disabled_color", Color(0.93, 0.95, 0.98, 0.85))
+	btn.add_theme_constant_override("outline_size", 3)
+	btn.add_theme_color_override("font_outline_color", Color(0.11, 0.10, 0.09, 0.9))
+
+	var normal_style := _create_choice_button_style(
+		Color(0.08, 0.088, 0.108, 0.84),
+		Color(0.74, 0.78, 0.84, 0.52),
+		Color(0.74, 0.78, 0.84, 0.58),
+		3,
+		8
+	)
+	var hover_style := _create_choice_button_style(
+		Color(0.15, 0.175, 0.215, 0.93),
+		Color(0.95, 0.97, 1.0, 0.90),
+		Color(0.95, 0.97, 1.0, 0.92),
+		4,
+		10
+	)
+	var pressed_style := _create_choice_button_style(
+		Color(0.21, 0.24, 0.295, 0.96),
+		Color(1.0, 1.0, 1.0, 0.95),
+		Color(1.0, 1.0, 1.0, 0.95),
+		4,
+		6
+	)
+
+	btn.add_theme_stylebox_override("normal", normal_style)
+	btn.add_theme_stylebox_override("hover", hover_style)
+	btn.add_theme_stylebox_override("focus", hover_style)
+	btn.add_theme_stylebox_override("pressed", pressed_style)
+	btn.add_theme_stylebox_override("disabled", normal_style)
+
+func _show_choice_ui(options: Array) -> void:
+	"""动态创建选项按钮并居中显示在对话框上方安全区域（1280x720）"""
+	if choice_container and is_instance_valid(choice_container):
+		await _hide_choice_ui()
+
+	is_choice_mode = true
+
+	# 外层容器不拦截右上角 SkipButton 与底部 LogButton 的点击
+	choice_container = Control.new()
+	choice_container.position = Vector2.ZERO
+	choice_container.size = Vector2(1280.0, 720.0)
+	choice_container.z_index = 4
+	choice_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(choice_container)
+
+	# 选项安全显示区：位于顶部 SkipButton 下方、底部 NameBox/Dialog 上方
+	var area_x := 310.0
+	var area_y := 76.0
+	var area_w := 660.0
+	var area_h := 420.0
+
+	var scroll := ScrollContainer.new()
+	scroll.position = Vector2(area_x, area_y)
+	scroll.size = Vector2(area_w, area_h)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+	choice_container.add_child(scroll)
+
+	var center := CenterContainer.new()
+	center.custom_minimum_size = Vector2(area_w, area_h)
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	scroll.add_child(center)
+
+	var vbox := VBoxContainer.new()
+	vbox.custom_minimum_size = Vector2(620.0, 0.0)
+	vbox.add_theme_constant_override("separation", 14)
+	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center.add_child(vbox)
+
+	choice_buttons.clear()
+
+	for i in range(options.size()):
+		var btn := Button.new()
+		btn.text = _normalize_dialog_text(str(options[i]))
+		btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		btn.focus_mode = Control.FOCUS_ALL
+		btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		btn.custom_minimum_size = Vector2(620.0, 56.0)
+		btn.size_flags_horizontal = Control.SIZE_FILL
+		_apply_choice_button_theme(btn)
+
+		var idx := i
+		btn.pressed.connect(_on_choice_button_pressed.bind(idx))
+
+		vbox.add_child(btn)
+		choice_buttons.append(btn)
+
+	choice_container.modulate.a = 0.0
+	if choice_tween:
+		choice_tween.kill()
+	choice_tween = create_tween()
+	choice_tween.tween_property(choice_container, "modulate:a", 1.0, 0.2)
+
+func _hide_choice_ui() -> void:
+	"""淡出并安全移除选项按钮"""
+	is_choice_mode = false
+
+	if choice_tween:
+		choice_tween.kill()
+		choice_tween = null
+
+	var container := choice_container
+	choice_container = null
+	choice_buttons.clear()
+
+	if container and is_instance_valid(container):
+		choice_tween = create_tween()
+		choice_tween.tween_property(container, "modulate:a", 0.0, 0.15)
+		await choice_tween.finished
+		if is_instance_valid(container):
+			container.queue_free()
+
+func _on_choice_button_pressed(index: int) -> void:
+	"""玩家点击了某个选项按钮"""
+	if not is_choice_mode:
+		return
+	for btn in choice_buttons:
+		if is_instance_valid(btn):
+			btn.disabled = true
+	choice_selected.emit(index)
+#endregion
